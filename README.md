@@ -2,9 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A **lightweight** Codex Desktop-only edition of Sidebar Thread Tree for [CodexHost](https://github.com/BytePioneer-AI/codex-host), based on [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree) (`v0.1.5`, LGPL-3.0).
+A **lightweight** Codex Desktop-only edition of Sidebar Thread Tree for [CodexHost](https://github.com/BytePioneer-AI/codex-host), based on [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree) (`v0.1.5`, GNU LGPL-3.0).
 
-If you need the full edition with more features, please use the original author's [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree).
+Ideal if you prefer a minimal, native Codex Desktop thread tree. If you need additional themes, customization options, or Web enhancements, please use the original author's full [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree).
+
+The extension never modifies Thread content, titles, ownership, or order—disable or uninstall it anytime to restore the native sidebar immediately.
 
 ## Features
 

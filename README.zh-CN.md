@@ -2,9 +2,11 @@
 
 [English](README.md) | 简体中文
 
-面向 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 的**轻量版** Codex Desktop 侧栏委派树，基于 `@sduhantao-maker` 的 [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree)（`v0.1.5`，LGPL-3.0）维护，仅在 Codex Desktop 侧栏折叠展示委派子会话。
+面向 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 的**轻量版** Codex Desktop 侧栏委派树，基于 `@sduhantao-maker` 的 [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree)（`v0.1.5`，GNU LGPL-3.0）维护，仅在 Codex Desktop 侧栏折叠展示委派子会话。
 
-如需完整版和更多功能，请直接使用原作者的 [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree)。
+适合只需要 Codex Desktop 原生极简折叠树的用户；如果你需要更多主题样式、自定义选项或 Web 端增强功能，推荐直接使用原作者的完整版 [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree)。
+
+本插件不会修改任何会话内容、标题、归属或排序，关闭或卸载后侧栏立即恢复原样。
 
 ## 核心能力
 
