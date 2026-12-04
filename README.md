@@ -2,25 +2,16 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Official lightweight Codex Desktop-only extension for [CodexHost](https://github.com/BytePioneer-AI/codex-host) that folds delegated Threads under their parent in the sidebar, with live status at a glance.
+A **lightweight** Codex Desktop-only edition of Sidebar Thread Tree for [CodexHost](https://github.com/BytePioneer-AI/codex-host), based on [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree) (`v0.1.5`, LGPL-3.0).
 
-> **Upstream Attribution**: Forked from [`sduhantao-maker/codexhost-sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree) (`v0.1.5`) by `@sduhantao-maker`, distributed under **GNU LGPL-3.0-only**.
-
-## Official Lite vs. Community Full Edition
-
-| Aspect | Sidebar Thread Tree (Lite) — `sidebar-thread-tree-lite` | Sidebar Thread Tree — `sidebar-thread-tree` |
-| --- | --- | --- |
-| Maintainer | CodexHost (`BytePioneer-AI`) | `@sduhantao-maker` |
-| Target surface | **Codex Desktop only** (never injects into CH Web or Desktop Shell) | Codex Desktop & CH Web |
-| Scope | Minimal delegated thread tree + O(1) sidebar containment check during streaming | Additional Web styling, themes, and community features |
-| Switching | Shares the `sidebar.thread-badge` & `sidebar.thread-layout` slots — disable this extension and enable `sidebar-thread-tree` anytime | Same slots — switch freely in Extensions |
+If you need the full edition with more features, please use the original author's [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree).
 
 ## Features
 
 - **Progress at a glance**: A collapsed parent keeps one summary line (for example, `5 child sessions · 2 running · 1 needs approval`).
-- **Expand in place**: Hover a parent's agent icon or click the summary line to unfold nested delegations along rounded guides.
-- **Connected across projects**: Cross-project children still hang under their parent, and the child's own project shows its parent above it.
-- **Native interactions & theming**: Hover actions, right-click menus, keyboard Thread cycling, light/dark themes, and Reduce Motion all follow Codex Desktop natively.
+- **Expand in place**: Hover a parent's icon or click the summary line to unfold nested delegations along rounded guides.
+- **Connected across projects**: Cross-project children stay grouped under their parent and show their parent in their own project.
+- **Native feel**: Hover actions, right-click menus, keyboard cycling, light/dark themes, and Reduce Motion follow Codex Desktop natively.
 
 ## Development
 
@@ -29,8 +20,6 @@ npm ci
 npm run check
 npm run package
 ```
-
-`npm run package` builds `desktop.js`, `desktop.css`, and a deterministic `dist/sidebar-thread-tree-lite.zip`.
 
 ## License
 
