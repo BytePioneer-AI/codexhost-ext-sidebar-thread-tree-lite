@@ -5,7 +5,7 @@
     "en": "Sidebar Thread Tree (Lite)",
     "zh-CN": "侧栏委派树（轻量版）"
   },
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": {
     "en": "Lightweight Codex Desktop-only sidebar thread tree (based on @sduhantao-maker's v0.1.5). For the full edition and more features, please use the original author's extension.",
     "zh-CN": "轻量版 Codex Desktop 侧栏委派树（基于 @sduhantao-maker 的 v0.1.5 维护），仅在 Codex Desktop 侧栏折叠展示子会话；如需完整版和更多功能，请使用原作者版本。"
