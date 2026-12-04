@@ -12,6 +12,7 @@ import {
   canRenderSidebarThreadTree,
   clearSidebarThreadTree,
   clearSidebarThreadTreeRow,
+  invalidateSidebarThreadTreeMetrics,
   measureSidebarThreadTreeRows,
   renderSidebarThreadTreeRoot,
   renderSidebarThreadTreeVirtual,
@@ -46,7 +47,9 @@ import {
 const SIDEBAR_SELECTOR = "[data-app-action-sidebar-scroll]";
 const AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
 const ACTIVE_ATTRIBUTE = "data-app-action-sidebar-thread-active";
+const SELECTED_ATTRIBUTE = "data-app-action-sidebar-thread-selected";
 const TITLE_ATTRIBUTE = "data-app-action-sidebar-thread-title";
+const THEME_ATTRIBUTES = ["class", "style", "data-theme", "data-color-scheme", "lang"];
 /** Desktop marks the Composer of the open Thread with its id. */
 const COMPOSER_THREAD_ATTRIBUTE = "data-above-composer-conversation-id";
 /** Nodes whose arrival or removal changes what the tree shows. */
@@ -147,15 +150,6 @@ function mapTreeStatus(status: ThreadTreeStatus): SidebarThreadTreeStatus {
   return "idle";
 }
 
-function defaultIsRowListVisible(row: HTMLElement): boolean {
-  const list = row.closest('[role="listitem"]')?.parentElement;
-  if (!list) return false;
-  if (list.getClientRects().length > 0) return true;
-  // In non-layout environments (e.g. jsdom), no element reports client rects unless mocked.
-  const doc = row.ownerDocument;
-  return (doc.body ?? doc.documentElement).getClientRects().length === 0;
-}
-
 function collectSampledIcons(rows: readonly DesktopSidebarRow[]): Map<string, Element> {
   const icons = new Map<string, Element>();
   for (const row of rows) {
@@ -243,6 +237,8 @@ function hasWatchedNode(mutation: MutationRecord, view: Window & typeof globalTh
 interface MountedRow {
   element: HTMLElement;
   threadId: string;
+  item: HTMLElement | null;
+  listElement: HTMLElement | null;
 }
 
 export function activate(
@@ -261,7 +257,7 @@ export function activate(
             return null;
           }
         })();
-  const isRowListVisible = options.isRowListVisible ?? defaultIsRowListVisible;
+  const customIsRowListVisible = options.isRowListVisible;
 
   let disposed = false;
   let observedRows: readonly DesktopSidebarRow[] = [];
@@ -275,10 +271,46 @@ export function activate(
   let nextListId = 0;
   let lastTouchedRows = new Set<HTMLElement>();
   let sidebarContainer: Element | null = null;
+  let observedSidebarSize: { element: Element; width: number; height: number } | null = null;
+
+  const ResizeObserverCtor = view.ResizeObserver ?? globalThis.ResizeObserver;
+  const sidebarResizeObserver = ResizeObserverCtor
+    ? new ResizeObserverCtor((entries) => {
+        if (disposed || api.signal.aborted) return;
+        for (const entry of entries) {
+          const width = Math.round(entry.contentRect.width);
+          const height = Math.round(entry.contentRect.height);
+          if (
+            observedSidebarSize &&
+            observedSidebarSize.element === entry.target &&
+            observedSidebarSize.width === width &&
+            observedSidebarSize.height === height
+          ) {
+            continue;
+          }
+          const hadPrevious =
+            observedSidebarSize !== null && observedSidebarSize.element === entry.target;
+          observedSidebarSize = { element: entry.target, width, height };
+          if (hadPrevious) {
+            invalidateSidebarThreadTreeMetrics();
+            scheduleApply();
+          }
+        }
+      })
+    : null;
+
+  const observeSidebarSize = (container: Element | null): void => {
+    if (!sidebarResizeObserver) return;
+    if (observedSidebarSize?.element === container) return;
+    sidebarResizeObserver.disconnect();
+    observedSidebarSize = null;
+    if (container) sidebarResizeObserver.observe(container);
+  };
 
   const resolveSidebarContainer = (): Element | null => {
     if (sidebarContainer && sidebarContainer.isConnected) return sidebarContainer;
     sidebarContainer = root.querySelector(SIDEBAR_SELECTOR);
+    observeSidebarSize(sidebarContainer);
     return sidebarContainer;
   };
 
@@ -298,10 +330,14 @@ export function activate(
     sharedItems: Set<HTMLElement>;
   } => {
     const itemCounts = new Map<HTMLElement, number>();
+    const rowItems = new Map<HTMLElement, HTMLElement>();
     for (const row of observedRows) {
       if (!row.isConnected()) continue;
       const item = row.element.closest<HTMLElement>('[role="listitem"]');
-      if (item) itemCounts.set(item, (itemCounts.get(item) ?? 0) + 1);
+      if (item) {
+        rowItems.set(row.element, item);
+        itemCounts.set(item, (itemCounts.get(item) ?? 0) + 1);
+      }
     }
     const sharedItems = new Set<HTMLElement>();
     for (const [item, count] of itemCounts) {
@@ -310,7 +346,13 @@ export function activate(
     const mounted: MountedRow[] = [];
     for (const row of observedRows) {
       if (!row.isLocal || !row.threadId || !row.isConnected()) continue;
-      mounted.push({ element: row.element, threadId: row.threadId });
+      const item = rowItems.get(row.element) ?? null;
+      mounted.push({
+        element: row.element,
+        threadId: row.threadId,
+        item,
+        listElement: item?.parentElement ?? null,
+      });
     }
     return { mounted, sharedItems };
   };
@@ -326,8 +368,8 @@ export function activate(
   };
 
   /** The sidebar list a row belongs to; each list shows a tree once. */
-  const listOf = (row: HTMLElement): string => {
-    const list = row.closest('[role="listitem"]')?.parentElement ?? row;
+  const listOf = (row: MountedRow): string => {
+    const list = row.listElement ?? row.element;
     let id = listIds.get(list);
     if (id === undefined) listIds.set(list, (id = String((nextListId += 1))));
     return id;
@@ -495,20 +537,41 @@ export function activate(
     }
 
     // Rows of collapsed lists are left to Desktop until they are shown again.
+    resolveSidebarContainer();
+    const listVisibleCache = new Map<Element, boolean>();
+    let docHasNoLayout: boolean | undefined;
+    const isListVisible = (row: MountedRow): boolean => {
+      if (customIsRowListVisible) return customIsRowListVisible(row.element);
+      const list = row.listElement;
+      if (!list) return false;
+      const cached = listVisibleCache.get(list);
+      if (cached !== undefined) return cached;
+      let visible = list.getClientRects().length > 0;
+      if (!visible) {
+        if (docHasNoLayout === undefined) {
+          const doc = row.element.ownerDocument;
+          docHasNoLayout = (doc.body ?? doc.documentElement).getClientRects().length === 0;
+        }
+        visible = docHasNoLayout;
+      }
+      listVisibleCache.set(list, visible);
+      return visible;
+    };
+
     const planned: (MountedRow & SidebarThreadTreeRowInput & { renderable: boolean })[] = [];
     for (const row of mounted) {
-      if (!isRowListVisible(row.element)) continue;
-      const item = row.element.closest<HTMLElement>('[role="listitem"]');
+      if (!isListVisible(row)) continue;
+      const item = row.item;
       const renderable =
         item !== null &&
         item !== row.element &&
-        item.parentElement !== null &&
+        row.listElement !== null &&
         !sharedItems.has(item) &&
         canRenderSidebarThreadTree(row.element);
       planned.push({
         ...row,
         key: String(planned.length),
-        list: listOf(row.element),
+        list: listOf(row),
         renderable,
       });
     }
@@ -578,13 +641,18 @@ export function activate(
         ? { row, plan: PLAIN }
         : { row, plan };
     });
-    // Every list that shows a tree is measured before anything is written.
-    measureSidebarThreadTreeRows(
-      api.id,
-      resolved
-        .filter(({ plan }) => plan.kind === "root" || plan.kind === "virtual")
-        .map(({ row }) => row.element),
-    );
+    // Every list that shows a tree (and every native root toggle) is measured before anything is written.
+    const rowsToMeasure: HTMLElement[] = [];
+    const rootToggleRows: HTMLElement[] = [];
+    for (const { row, plan } of resolved) {
+      if (plan.kind === "root") {
+        rowsToMeasure.push(row.element);
+        rootToggleRows.push(row.element);
+      } else if (plan.kind === "virtual") {
+        rowsToMeasure.push(row.element);
+      }
+    }
+    measureSidebarThreadTreeRows(api.id, rowsToMeasure, rootToggleRows);
 
     const touched = new Set<HTMLElement>();
     for (const { row, plan } of resolved) {
@@ -650,6 +718,7 @@ export function activate(
             }
             if (target.closest(SIDEBAR_TREE_OWNED_SELECTOR)) continue;
             if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
+            if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
             scheduleApply();
             return;
           }
@@ -661,6 +730,7 @@ export function activate(
             hasWatchedNode(mutation, view);
           if (!touchesSidebar) continue;
           if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
+          if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
           scheduleApply();
           return;
         }
@@ -671,6 +741,7 @@ export function activate(
     attributes: true,
     attributeFilter: [
       ACTIVE_ATTRIBUTE,
+      SELECTED_ATTRIBUTE,
       TITLE_ATTRIBUTE,
       COMPOSER_THREAD_ATTRIBUTE,
       AGENT_ICON_ATTRIBUTE,
@@ -681,18 +752,56 @@ export function activate(
     subtree: true,
   });
 
+  const onMetricsInvalidated = (): void => {
+    if (disposed || api.signal.aborted) return;
+    invalidateSidebarThreadTreeMetrics();
+    scheduleApply();
+  };
+
+  view.addEventListener("resize", onMetricsInvalidated, { signal: api.signal });
+
+  const colorSchemeMedia =
+    typeof view.matchMedia === "function"
+      ? view.matchMedia("(prefers-color-scheme: dark)")
+      : null;
+  colorSchemeMedia?.addEventListener?.("change", onMetricsInvalidated);
+
+  const themeObserver = ObserverCtor
+    ? new ObserverCtor(() => {
+        onMetricsInvalidated();
+      })
+    : null;
+  themeObserver?.observe(root.documentElement, {
+    attributes: true,
+    attributeFilter: THEME_ATTRIBUTES,
+  });
+  if (root.body) {
+    themeObserver?.observe(root.body, {
+      attributes: true,
+      attributeFilter: THEME_ATTRIBUTES,
+    });
+  }
+
+  const disconnectObservers = (): void => {
+    cancelScheduledApply();
+    observer?.disconnect();
+    themeObserver?.disconnect();
+    sidebarResizeObserver?.disconnect();
+    observedSidebarSize = null;
+    colorSchemeMedia?.removeEventListener?.("change", onMetricsInvalidated);
+    view.removeEventListener("resize", onMetricsInvalidated);
+  };
+
   const cleanup = (): void => {
     if (disposed) return;
     disposed = true;
-    cancelScheduledApply();
-    observer?.disconnect();
+    disconnectObservers();
     clearSidebarThreadTree(api, root);
     lastTouchedRows.clear();
   };
 
   api.track(() => {
-    cancelScheduledApply();
-    observer?.disconnect();
+    disconnectObservers();
     cancelSidebarThreadTreeMotion();
   });
 

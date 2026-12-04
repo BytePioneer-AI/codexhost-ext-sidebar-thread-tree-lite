@@ -54,6 +54,12 @@ export const SIDEBAR_TREE_ACTION_ATTRIBUTE = "data-codexhost-sidebar-tree-action
 export const SIDEBAR_TREE_MENU_ATTRIBUTE = "data-codexhost-sidebar-tree-menu";
 /** Identity of codexhost rows across rebuilds, for focus and for expand and collapse motion. */
 export const SIDEBAR_TREE_KEY_ATTRIBUTE = "data-codexhost-sidebar-tree-key";
+/** Marks a collapsed `.cxh-tree-branch` that carries a direct `.cxh-tree-summary-line`. */
+export const SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE = "data-cxh-has-summary";
+/** Marks a `.cxh-tree-row` that currently carries mirrored `.cxh-tree-actions`. */
+export const SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE = "data-cxh-has-actions";
+/** Marks a native collapsed root's `.cxh-tree-summary-line` while its native row is active/selected. */
+export const SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE = "data-cxh-row-highlighted";
 /** Every node this module adds carries one of these, so observers can ignore its own writes. */
 export const SIDEBAR_TREE_OWNED_SELECTOR = [
   SIDEBAR_TREE_TOGGLE_ATTRIBUTE,
@@ -161,11 +167,35 @@ const DEFAULT_METRICS: TreeMetrics = {
   titleColor: "inherit",
 };
 
+interface CachedMetrics {
+  metrics: TreeMetrics;
+  epoch: number;
+  pass: number;
+  /** True once layout and ordinary-row title typography were measured and can be reused across passes. */
+  complete: boolean;
+}
+
+interface CachedTogglePlacement {
+  target: HTMLElement;
+  left: string;
+  top: string;
+  epoch: number;
+}
+
 /** Lists share row metrics; a list's last measurement serves rows that are not laid out. */
-const metricsByList = new WeakMap<Element, TreeMetrics>();
-/** The measuring pass each list was last measured in; a pass measures a list once. */
-const measuredInPass = new WeakMap<Element, number>();
+const metricsByList = new WeakMap<Element, CachedMetrics>();
+/** Cached toggle coordinates per native row, invalidated alongside list metrics. */
+const togglePlacementByRow = new WeakMap<HTMLElement, CachedTogglePlacement>();
+let metricsEpoch = 1;
 let measuringPass = 0;
+
+/**
+ * Invalidates cached list metrics and toggle placements (on resize, sidebar width change,
+ * theme/typography changes, or teardown).
+ */
+export function invalidateSidebarThreadTreeMetrics(): void {
+  metricsEpoch += 1;
+}
 /** The handlers of the latest render: Desktop remounts rows, so no render may keep its own. */
 const currentHandlers = new WeakMap<Element, SidebarThreadTreeHandlers>();
 /** The wording of the latest render, for controls added on hover. */
@@ -260,17 +290,24 @@ function syncActions(row: HTMLElement, native: HTMLElement | null, menuLabel: st
   // A Desktop row without actions, such as one whose actions Desktop disabled, offers none.
   if (native && actions.length === 0) {
     box?.remove();
+    row.removeAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE);
     return;
   }
   const labels = actions.map((action) => action.getAttribute("aria-label") ?? "");
   const signature = native ? labels.join("\u0000") : `menu\u0000${menuLabel}`;
-  if (box?.dataset.signature === signature) return;
+  if (box?.dataset.signature === signature) {
+    if (!row.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE))
+      row.setAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE, "");
+    return;
+  }
   const ownerDocument = row.ownerDocument;
   if (!box) {
     box = ownerDocument.createElement("span");
     box.className = SIDEBAR_TREE_ACTIONS_CLASS;
     row.append(box);
   }
+  if (!row.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE))
+    row.setAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE, "");
   box.dataset.signature = signature;
   if (!native) {
     box.replaceChildren(menuButton(ownerDocument, menuLabel));
@@ -372,13 +409,15 @@ function plainRow(row: HTMLElement): boolean {
 }
 
 /**
- * Measures the rows of `item`'s list, once per measuring pass: the geometry from a laid-out row,
- * the title text from an ordinary one. A list that is not laid out reuses its last measurement.
+ * Measures the rows of `item`'s list, reusing stable measurements across passes until invalidated:
+ * the geometry from a laid-out row, the title text from an ordinary one. A list that is not laid
+ * out reuses its last measurement.
  */
 function metricsFor(apiId: string, row: HTMLElement, item: HTMLElement): TreeMetrics {
   const list = item.parentElement;
-  if (list && measuredInPass.get(list) === measuringPass)
-    return metricsByList.get(list) ?? DEFAULT_METRICS;
+  const cached = list ? metricsByList.get(list) : undefined;
+  if (cached && cached.epoch === metricsEpoch && (cached.complete || cached.pass === measuringPass))
+    return cached.metrics;
   const view = row.ownerDocument.defaultView;
   let measured: HTMLElement | null = null;
   let textRow: HTMLElement | null = null;
@@ -392,9 +431,17 @@ function metricsFor(apiId: string, row: HTMLElement, item: HTMLElement): TreeMet
   }
   const measuredItem = measured?.closest<HTMLElement>('[role="listitem"]');
   if (!view || !measured || !measuredItem) {
-    // Nothing of the list is laid out; the pass keeps what it found instead of looking again.
-    if (list) measuredInPass.set(list, measuringPass);
-    return (list && metricsByList.get(list)) ?? DEFAULT_METRICS;
+    // Nothing of the list is laid out; keep the previous measurement for the rest of this pass.
+    const fallback = cached?.metrics ?? DEFAULT_METRICS;
+    if (list) {
+      metricsByList.set(list, {
+        metrics: fallback,
+        epoch: metricsEpoch,
+        pass: measuringPass,
+        complete: false,
+      });
+    }
+    return fallback;
   }
   const itemRect = measuredItem.getBoundingClientRect();
   const rowRect = measured.getBoundingClientRect();
@@ -423,28 +470,70 @@ function metricsFor(apiId: string, row: HTMLElement, item: HTMLElement): TreeMet
     padEnd: pixels(rowStyle.paddingInlineEnd) || DEFAULT_METRICS.padEnd,
     gap: plainItem
       ? Math.max(0, Math.round(itemRect.height - rowRect.height))
-      : ((list && metricsByList.get(list)?.gap) ?? DEFAULT_METRICS.gap),
+      : (cached?.metrics.gap ?? DEFAULT_METRICS.gap),
     titleSize: titleStyle?.fontSize || DEFAULT_METRICS.titleSize,
     titleLine: titleStyle?.lineHeight || DEFAULT_METRICS.titleLine,
     titleWeight: titleStyle?.fontWeight || DEFAULT_METRICS.titleWeight,
     titleColor: titleStyle?.color || DEFAULT_METRICS.titleColor,
   };
   if (list) {
-    metricsByList.set(list, metrics);
-    measuredInPass.set(list, measuringPass);
+    metricsByList.set(list, {
+      metrics,
+      epoch: metricsEpoch,
+      pass: measuringPass,
+      complete: textRow !== null,
+    });
   }
   return metrics;
 }
 
+function toggleTargetOf(row: HTMLElement, trigger: HTMLElement): { icon: HTMLElement | null; target: HTMLElement } {
+  const icon =
+    trigger.querySelector<HTMLElement>(AGENT_ICON_SELECTOR) ??
+    row.querySelector<HTMLElement>(AGENT_ICON_SELECTOR);
+  return { icon, target: icon ?? trigger };
+}
+
+function measureTogglePlacement(
+  row: HTMLElement,
+  target: HTMLElement,
+): CachedTogglePlacement | null {
+  const cached = togglePlacementByRow.get(row);
+  if (cached && cached.epoch === metricsEpoch && cached.target === target) return cached;
+  const rowRect = row.getBoundingClientRect();
+  if (rowRect.height === 0) return null;
+  const targetRect = target.getBoundingClientRect();
+  const placement: CachedTogglePlacement = {
+    target,
+    left: `${String(Math.round(targetRect.left - rowRect.left))}px`,
+    top: `${String(Math.round((rowRect.height - 20) / 2))}px`,
+    epoch: metricsEpoch,
+  };
+  togglePlacementByRow.set(row, placement);
+  return placement;
+}
+
 /**
- * Starts a rendering pass by measuring the lists of `rows` before anything is written, so the
- * pass reads layout once instead of once per tree.
+ * Starts a rendering pass by measuring the lists of `rows` (and toggle coordinates of native
+ * `toggleRows`) before anything is written, so the pass reads layout once instead of interleaving
+ * reads with DOM mutations.
  */
-export function measureSidebarThreadTreeRows(apiId: string, rows: Iterable<HTMLElement>): void {
+export function measureSidebarThreadTreeRows(
+  apiId: string,
+  rows: Iterable<HTMLElement>,
+  toggleRows?: Iterable<HTMLElement>,
+): void {
   measuringPass += 1;
   for (const row of rows) {
     const item = row.closest<HTMLElement>('[role="listitem"]');
     if (item) metricsFor(apiId, row, item);
+  }
+  if (!toggleRows) return;
+  for (const row of toggleRows) {
+    const parts = nativeParts(row);
+    if (!parts) continue;
+    const { target } = toggleTargetOf(row, parts.trigger);
+    measureTogglePlacement(row, target);
   }
 }
 
@@ -712,6 +801,7 @@ function branch(
   element.append(treeRow(ownerDocument, node, labels));
   if (node.descendants === 0) return { element, children: null };
   if (!node.expanded) {
+    element.setAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE, "");
     element.append(summaryLine(ownerDocument, node, labels));
     return { element, children: null };
   }
@@ -1020,20 +1110,17 @@ function placeToggle(
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
   }
-  const icon =
-    trigger.querySelector<HTMLElement>(AGENT_ICON_SELECTOR) ??
-    row.querySelector<HTMLElement>(AGENT_ICON_SELECTOR);
+  const { icon, target } = toggleTargetOf(row, trigger);
   // Position against the row's coordinate system so Desktop layout changes cannot shift it.
   if (icon) {
     if (icon.previousElementSibling !== toggle) api.dom.mount(toggle, icon, "before");
   } else if (trigger.firstElementChild !== toggle) {
     api.dom.mount(toggle, trigger, "prepend");
   }
-  const rowRect = row.getBoundingClientRect();
-  if (rowRect.height === 0) return;
-  const target = (icon ?? trigger).getBoundingClientRect();
-  setVariable(toggle, "left", `${String(Math.round(target.left - rowRect.left))}px`);
-  setVariable(toggle, "top", `${String(Math.round((rowRect.height - 20) / 2))}px`);
+  const placement = measureTogglePlacement(row, target);
+  if (!placement) return;
+  setVariable(toggle, "left", placement.left);
+  setVariable(toggle, "top", placement.top);
 }
 
 /** Shows `view` on a native root row: the icon toggle and the summary or the children. */
@@ -1080,6 +1167,15 @@ export function renderSidebarThreadTreeRoot(
   }
   if (container.getAttribute(attribute) !== view.threadId)
     container.setAttribute(attribute, view.threadId);
+  if (!view.expanded) {
+    const highlighted = !plainRow(row);
+    if (highlighted) {
+      if (!container.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE))
+        container.setAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE, "");
+    } else if (container.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)) {
+      container.removeAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE);
+    }
+  }
   currentHandlers.set(container, handlers);
   currentLabels.set(container, labels);
   applyMetrics(container, metrics);
@@ -1200,6 +1296,7 @@ export function setSidebarThreadTreeRowHidden(
 /** Cancels active motion when tearing down. Mounted DOM and marks are reclaimed by the host. */
 export function clearSidebarThreadTree(api: DesktopExtensionApiV1, root: ParentNode): void {
   cancelSidebarThreadTreeMotion();
+  invalidateSidebarThreadTreeMetrics();
   if (!api.signal.aborted) {
     const marks: SidebarTreeMarkName[] = ["hidden", "root-collapsed", "root-expanded", "anchor"];
     for (const name of marks) {

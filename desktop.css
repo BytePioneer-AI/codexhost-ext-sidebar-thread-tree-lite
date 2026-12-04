@@ -100,8 +100,11 @@ button.cxh-tree-identity::after {
   border-end-end-radius: 0;
 }
 
-[data-cx-sidebar-thread-tree-lite-root-collapsed]:has(> .cxh-tree-summary-line:hover)
-  [data-app-action-sidebar-thread-row] {
+[data-cx-sidebar-thread-tree-lite-root-collapsed]:hover
+  [data-app-action-sidebar-thread-row]:not(
+    [data-app-action-sidebar-thread-active="true"],
+    [data-app-action-sidebar-thread-selected="true"]
+  ) {
   background-color: var(
     --color-background-secondary-ghost-hover,
     color-mix(in srgb, currentColor 10%, transparent)
@@ -118,28 +121,22 @@ button.cxh-tree-identity::after {
   cursor: var(--cursor-interaction, pointer);
 }
 
-[data-cx-sidebar-thread-tree-lite-root-collapsed]:has(
-    [data-app-action-sidebar-thread-row]:is(
-      :hover,
-      [data-app-action-sidebar-thread-active="true"],
-      [data-app-action-sidebar-thread-selected="true"]
-    )
-  )
-  > .cxh-tree-summary-line,
+[data-cx-sidebar-thread-tree-lite-root-collapsed]:hover > .cxh-tree-summary-line,
+.cxh-tree-summary-line[data-cxh-row-highlighted],
 .cxh-tree-summary-line:hover,
-.cxh-tree-branch:has(> .cxh-tree-row:is(:hover, [aria-current="page"])) > .cxh-tree-summary-line {
+.cxh-tree-row:is(:hover, [aria-current="page"]) + .cxh-tree-summary-line {
   background: var(
     --color-background-secondary-ghost-hover,
     color-mix(in srgb, currentColor 10%, transparent)
   );
 }
 
-.cxh-tree-branch:has(> .cxh-tree-summary-line) > .cxh-tree-row {
+.cxh-tree-branch[data-cxh-has-summary] > .cxh-tree-row {
   border-end-start-radius: 0;
   border-end-end-radius: 0;
 }
 
-.cxh-tree-branch:has(> .cxh-tree-summary-line:hover) > .cxh-tree-row {
+.cxh-tree-branch[data-cxh-has-summary]:hover > .cxh-tree-row {
   background: var(
     --color-background-secondary-ghost-hover,
     color-mix(in srgb, currentColor 10%, transparent)
@@ -292,7 +289,7 @@ button.cxh-tree-identity {
   display: inline-flex;
 }
 
-.cxh-tree-row:is(:hover, :focus-within):has(> .cxh-tree-actions) > .cxh-tree-status {
+.cxh-tree-row[data-cxh-has-actions]:is(:hover, :focus-within) > .cxh-tree-status {
   display: none;
 }
 

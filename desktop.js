@@ -367,6 +367,9 @@
   var SIDEBAR_TREE_ACTION_ATTRIBUTE = "data-codexhost-sidebar-tree-action";
   var SIDEBAR_TREE_MENU_ATTRIBUTE = "data-codexhost-sidebar-tree-menu";
   var SIDEBAR_TREE_KEY_ATTRIBUTE = "data-codexhost-sidebar-tree-key";
+  var SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE = "data-cxh-has-summary";
+  var SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE = "data-cxh-has-actions";
+  var SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE = "data-cxh-row-highlighted";
   var SIDEBAR_TREE_OWNED_SELECTOR = [
     SIDEBAR_TREE_TOGGLE_ATTRIBUTE,
     SIDEBAR_TREE_SUMMARY_ATTRIBUTE,
@@ -396,8 +399,12 @@
     titleColor: "inherit"
   };
   var metricsByList = /* @__PURE__ */ new WeakMap();
-  var measuredInPass = /* @__PURE__ */ new WeakMap();
+  var togglePlacementByRow = /* @__PURE__ */ new WeakMap();
+  var metricsEpoch = 1;
   var measuringPass = 0;
+  function invalidateSidebarThreadTreeMetrics() {
+    metricsEpoch += 1;
+  }
   var currentHandlers = /* @__PURE__ */ new WeakMap();
   var currentLabels = /* @__PURE__ */ new WeakMap();
   var ISOLATED_EVENTS = [
@@ -463,17 +470,24 @@
     let box = row.querySelector(`:scope > .${SIDEBAR_TREE_ACTIONS_CLASS}`);
     if (native && actions.length === 0) {
       box?.remove();
+      row.removeAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE);
       return;
     }
     const labels = actions.map((action) => action.getAttribute("aria-label") ?? "");
     const signature = native ? labels.join("\0") : `menu\0${menuLabel}`;
-    if (box?.dataset.signature === signature) return;
+    if (box?.dataset.signature === signature) {
+      if (!row.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE))
+        row.setAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE, "");
+      return;
+    }
     const ownerDocument = row.ownerDocument;
     if (!box) {
       box = ownerDocument.createElement("span");
       box.className = SIDEBAR_TREE_ACTIONS_CLASS;
       row.append(box);
     }
+    if (!row.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE))
+      row.setAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE, "");
     box.dataset.signature = signature;
     if (!native) {
       box.replaceChildren(menuButton(ownerDocument, menuLabel));
@@ -553,8 +567,9 @@
   }
   function metricsFor(apiId, row, item) {
     const list = item.parentElement;
-    if (list && measuredInPass.get(list) === measuringPass)
-      return metricsByList.get(list) ?? DEFAULT_METRICS;
+    const cached = list ? metricsByList.get(list) : void 0;
+    if (cached && cached.epoch === metricsEpoch && (cached.complete || cached.pass === measuringPass))
+      return cached.metrics;
     const view = row.ownerDocument.defaultView;
     let measured = null;
     let textRow = null;
@@ -568,8 +583,16 @@
     }
     const measuredItem = measured?.closest('[role="listitem"]');
     if (!view || !measured || !measuredItem) {
-      if (list) measuredInPass.set(list, measuringPass);
-      return (list && metricsByList.get(list)) ?? DEFAULT_METRICS;
+      const fallback = cached?.metrics ?? DEFAULT_METRICS;
+      if (list) {
+        metricsByList.set(list, {
+          metrics: fallback,
+          epoch: metricsEpoch,
+          pass: measuringPass,
+          complete: false
+        });
+      }
+      return fallback;
     }
     const itemRect = measuredItem.getBoundingClientRect();
     const rowRect = measured.getBoundingClientRect();
@@ -588,23 +611,53 @@
       rowHeight: rowRect.height,
       radius: pixels(rowStyle.borderTopLeftRadius) > 0 ? rowStyle.borderTopLeftRadius : DEFAULT_METRICS.radius,
       padEnd: pixels(rowStyle.paddingInlineEnd) || DEFAULT_METRICS.padEnd,
-      gap: plainItem ? Math.max(0, Math.round(itemRect.height - rowRect.height)) : (list && metricsByList.get(list)?.gap) ?? DEFAULT_METRICS.gap,
+      gap: plainItem ? Math.max(0, Math.round(itemRect.height - rowRect.height)) : cached?.metrics.gap ?? DEFAULT_METRICS.gap,
       titleSize: titleStyle?.fontSize || DEFAULT_METRICS.titleSize,
       titleLine: titleStyle?.lineHeight || DEFAULT_METRICS.titleLine,
       titleWeight: titleStyle?.fontWeight || DEFAULT_METRICS.titleWeight,
       titleColor: titleStyle?.color || DEFAULT_METRICS.titleColor
     };
     if (list) {
-      metricsByList.set(list, metrics);
-      measuredInPass.set(list, measuringPass);
+      metricsByList.set(list, {
+        metrics,
+        epoch: metricsEpoch,
+        pass: measuringPass,
+        complete: textRow !== null
+      });
     }
     return metrics;
   }
-  function measureSidebarThreadTreeRows(apiId, rows) {
+  function toggleTargetOf(row, trigger) {
+    const icon = trigger.querySelector(AGENT_ICON_SELECTOR) ?? row.querySelector(AGENT_ICON_SELECTOR);
+    return { icon, target: icon ?? trigger };
+  }
+  function measureTogglePlacement(row, target) {
+    const cached = togglePlacementByRow.get(row);
+    if (cached && cached.epoch === metricsEpoch && cached.target === target) return cached;
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.height === 0) return null;
+    const targetRect = target.getBoundingClientRect();
+    const placement = {
+      target,
+      left: `${String(Math.round(targetRect.left - rowRect.left))}px`,
+      top: `${String(Math.round((rowRect.height - 20) / 2))}px`,
+      epoch: metricsEpoch
+    };
+    togglePlacementByRow.set(row, placement);
+    return placement;
+  }
+  function measureSidebarThreadTreeRows(apiId, rows, toggleRows) {
     measuringPass += 1;
     for (const row of rows) {
       const item = row.closest('[role="listitem"]');
       if (item) metricsFor(apiId, row, item);
+    }
+    if (!toggleRows) return;
+    for (const row of toggleRows) {
+      const parts = nativeParts(row);
+      if (!parts) continue;
+      const { target } = toggleTargetOf(row, parts.trigger);
+      measureTogglePlacement(row, target);
     }
   }
   function applyMetrics(element, metrics) {
@@ -802,6 +855,7 @@
     element.append(treeRow(ownerDocument, node, labels));
     if (node.descendants === 0) return { element, children: null };
     if (!node.expanded) {
+      element.setAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE, "");
       element.append(summaryLine(ownerDocument, node, labels));
       return { element, children: null };
     }
@@ -1045,17 +1099,16 @@
       toggle.setAttribute("aria-label", label);
       toggle.title = label;
     }
-    const icon = trigger.querySelector(AGENT_ICON_SELECTOR) ?? row.querySelector(AGENT_ICON_SELECTOR);
+    const { icon, target } = toggleTargetOf(row, trigger);
     if (icon) {
       if (icon.previousElementSibling !== toggle) api.dom.mount(toggle, icon, "before");
     } else if (trigger.firstElementChild !== toggle) {
       api.dom.mount(toggle, trigger, "prepend");
     }
-    const rowRect = row.getBoundingClientRect();
-    if (rowRect.height === 0) return;
-    const target = (icon ?? trigger).getBoundingClientRect();
-    setVariable(toggle, "left", `${String(Math.round(target.left - rowRect.left))}px`);
-    setVariable(toggle, "top", `${String(Math.round((rowRect.height - 20) / 2))}px`);
+    const placement = measureTogglePlacement(row, target);
+    if (!placement) return;
+    setVariable(toggle, "left", placement.left);
+    setVariable(toggle, "top", placement.top);
   }
   function renderSidebarThreadTreeRoot(api, row, view, labels, handlers, locale) {
     const parts = nativeParts(row);
@@ -1090,6 +1143,15 @@
     }
     if (container.getAttribute(attribute) !== view.threadId)
       container.setAttribute(attribute, view.threadId);
+    if (!view.expanded) {
+      const highlighted = !plainRow(row);
+      if (highlighted) {
+        if (!container.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE))
+          container.setAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE, "");
+      } else if (container.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)) {
+        container.removeAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE);
+      }
+    }
     currentHandlers.set(container, handlers);
     currentLabels.set(container, labels);
     applyMetrics(container, metrics);
@@ -1186,6 +1248,7 @@
   }
   function clearSidebarThreadTree(api, root) {
     cancelSidebarThreadTreeMotion();
+    invalidateSidebarThreadTreeMetrics();
     if (!api.signal.aborted) {
       const marks = ["hidden", "root-collapsed", "root-expanded", "anchor"];
       for (const name of marks) {
@@ -1202,7 +1265,9 @@
   var SIDEBAR_SELECTOR = "[data-app-action-sidebar-scroll]";
   var AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
   var ACTIVE_ATTRIBUTE2 = "data-app-action-sidebar-thread-active";
+  var SELECTED_ATTRIBUTE2 = "data-app-action-sidebar-thread-selected";
   var TITLE_ATTRIBUTE = "data-app-action-sidebar-thread-title";
+  var THEME_ATTRIBUTES = ["class", "style", "data-theme", "data-color-scheme", "lang"];
   var COMPOSER_THREAD_ATTRIBUTE = "data-above-composer-conversation-id";
   var WATCHED_SELECTOR = `${SIDEBAR_SELECTOR}, [${COMPOSER_THREAD_ATTRIBUTE}]`;
   var HEADER_MENU_SELECTOR = '[data-app-shell-header-toolbar] button[aria-haspopup="menu"]';
@@ -1247,13 +1312,6 @@
     if (status === "running") return "running";
     if (status === "unknown") return "unknown";
     return "idle";
-  }
-  function defaultIsRowListVisible(row) {
-    const list = row.closest('[role="listitem"]')?.parentElement;
-    if (!list) return false;
-    if (list.getClientRects().length > 0) return true;
-    const doc = row.ownerDocument;
-    return (doc.body ?? doc.documentElement).getClientRects().length === 0;
   }
   function collectSampledIcons(rows) {
     const icons = /* @__PURE__ */ new Map();
@@ -1332,7 +1390,7 @@
         return null;
       }
     })();
-    const isRowListVisible = options.isRowListVisible ?? defaultIsRowListVisible;
+    const customIsRowListVisible = options.isRowListVisible;
     let disposed = false;
     let observedRows = [];
     let snapshot;
@@ -1344,9 +1402,35 @@
     let nextListId = 0;
     let lastTouchedRows = /* @__PURE__ */ new Set();
     let sidebarContainer = null;
+    let observedSidebarSize = null;
+    const ResizeObserverCtor = view.ResizeObserver ?? globalThis.ResizeObserver;
+    const sidebarResizeObserver = ResizeObserverCtor ? new ResizeObserverCtor((entries) => {
+      if (disposed || api.signal.aborted) return;
+      for (const entry of entries) {
+        const width = Math.round(entry.contentRect.width);
+        const height = Math.round(entry.contentRect.height);
+        if (observedSidebarSize && observedSidebarSize.element === entry.target && observedSidebarSize.width === width && observedSidebarSize.height === height) {
+          continue;
+        }
+        const hadPrevious = observedSidebarSize !== null && observedSidebarSize.element === entry.target;
+        observedSidebarSize = { element: entry.target, width, height };
+        if (hadPrevious) {
+          invalidateSidebarThreadTreeMetrics();
+          scheduleApply();
+        }
+      }
+    }) : null;
+    const observeSidebarSize = (container) => {
+      if (!sidebarResizeObserver) return;
+      if (observedSidebarSize?.element === container) return;
+      sidebarResizeObserver.disconnect();
+      observedSidebarSize = null;
+      if (container) sidebarResizeObserver.observe(container);
+    };
     const resolveSidebarContainer = () => {
       if (sidebarContainer && sidebarContainer.isConnected) return sidebarContainer;
       sidebarContainer = root.querySelector(SIDEBAR_SELECTOR);
+      observeSidebarSize(sidebarContainer);
       return sidebarContainer;
     };
     const saveExpanded = () => {
@@ -1360,10 +1444,14 @@
     };
     const localMountedRows = () => {
       const itemCounts = /* @__PURE__ */ new Map();
+      const rowItems = /* @__PURE__ */ new Map();
       for (const row of observedRows) {
         if (!row.isConnected()) continue;
         const item = row.element.closest('[role="listitem"]');
-        if (item) itemCounts.set(item, (itemCounts.get(item) ?? 0) + 1);
+        if (item) {
+          rowItems.set(row.element, item);
+          itemCounts.set(item, (itemCounts.get(item) ?? 0) + 1);
+        }
       }
       const sharedItems = /* @__PURE__ */ new Set();
       for (const [item, count] of itemCounts) {
@@ -1372,7 +1460,13 @@
       const mounted = [];
       for (const row of observedRows) {
         if (!row.isLocal || !row.threadId || !row.isConnected()) continue;
-        mounted.push({ element: row.element, threadId: row.threadId });
+        const item = rowItems.get(row.element) ?? null;
+        mounted.push({
+          element: row.element,
+          threadId: row.threadId,
+          item,
+          listElement: item?.parentElement ?? null
+        });
       }
       return { mounted, sharedItems };
     };
@@ -1386,7 +1480,7 @@
       return map;
     };
     const listOf = (row) => {
-      const list = row.closest('[role="listitem"]')?.parentElement ?? row;
+      const list = row.listElement ?? row.element;
       let id = listIds.get(list);
       if (id === void 0) listIds.set(list, id = String(nextListId += 1));
       return id;
@@ -1514,15 +1608,35 @@
         }
         if (changed) saveExpanded();
       }
+      resolveSidebarContainer();
+      const listVisibleCache = /* @__PURE__ */ new Map();
+      let docHasNoLayout;
+      const isListVisible = (row) => {
+        if (customIsRowListVisible) return customIsRowListVisible(row.element);
+        const list = row.listElement;
+        if (!list) return false;
+        const cached = listVisibleCache.get(list);
+        if (cached !== void 0) return cached;
+        let visible = list.getClientRects().length > 0;
+        if (!visible) {
+          if (docHasNoLayout === void 0) {
+            const doc = row.element.ownerDocument;
+            docHasNoLayout = (doc.body ?? doc.documentElement).getClientRects().length === 0;
+          }
+          visible = docHasNoLayout;
+        }
+        listVisibleCache.set(list, visible);
+        return visible;
+      };
       const planned = [];
       for (const row of mounted) {
-        if (!isRowListVisible(row.element)) continue;
-        const item = row.element.closest('[role="listitem"]');
-        const renderable = item !== null && item !== row.element && item.parentElement !== null && !sharedItems.has(item) && canRenderSidebarThreadTree(row.element);
+        if (!isListVisible(row)) continue;
+        const item = row.item;
+        const renderable = item !== null && item !== row.element && row.listElement !== null && !sharedItems.has(item) && canRenderSidebarThreadTree(row.element);
         planned.push({
           ...row,
           key: String(planned.length),
-          list: listOf(row.element),
+          list: listOf(row),
           renderable
         });
       }
@@ -1582,10 +1696,17 @@
         const plan = plans.get(row.key) ?? PLAIN;
         return !row.renderable || plan.kind === "hidden" && broken.has(`${row.list}\0${plan.rootId}`) ? { row, plan: PLAIN } : { row, plan };
       });
-      measureSidebarThreadTreeRows(
-        api.id,
-        resolved.filter(({ plan }) => plan.kind === "root" || plan.kind === "virtual").map(({ row }) => row.element)
-      );
+      const rowsToMeasure = [];
+      const rootToggleRows = [];
+      for (const { row, plan } of resolved) {
+        if (plan.kind === "root") {
+          rowsToMeasure.push(row.element);
+          rootToggleRows.push(row.element);
+        } else if (plan.kind === "virtual") {
+          rowsToMeasure.push(row.element);
+        }
+      }
+      measureSidebarThreadTreeRows(api.id, rowsToMeasure, rootToggleRows);
       const touched = /* @__PURE__ */ new Set();
       for (const { row, plan } of resolved) {
         touched.add(row.element);
@@ -1643,6 +1764,7 @@
           }
           if (target.closest(SIDEBAR_TREE_OWNED_SELECTOR)) continue;
           if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
+          if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
           scheduleApply();
           return;
         }
@@ -1650,6 +1772,7 @@
         const touchesSidebar = target.closest(SIDEBAR_SELECTOR) !== null || target.closest('[role="listitem"]') !== null || hasWatchedNode(mutation, view);
         if (!touchesSidebar) continue;
         if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
+        if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
         scheduleApply();
         return;
       }
@@ -1658,6 +1781,7 @@
       attributes: true,
       attributeFilter: [
         ACTIVE_ATTRIBUTE2,
+        SELECTED_ATTRIBUTE2,
         TITLE_ATTRIBUTE,
         COMPOSER_THREAD_ATTRIBUTE,
         AGENT_ICON_ATTRIBUTE,
@@ -1667,17 +1791,45 @@
       childList: true,
       subtree: true
     });
+    const onMetricsInvalidated = () => {
+      if (disposed || api.signal.aborted) return;
+      invalidateSidebarThreadTreeMetrics();
+      scheduleApply();
+    };
+    view.addEventListener("resize", onMetricsInvalidated, { signal: api.signal });
+    const colorSchemeMedia = typeof view.matchMedia === "function" ? view.matchMedia("(prefers-color-scheme: dark)") : null;
+    colorSchemeMedia?.addEventListener?.("change", onMetricsInvalidated);
+    const themeObserver = ObserverCtor ? new ObserverCtor(() => {
+      onMetricsInvalidated();
+    }) : null;
+    themeObserver?.observe(root.documentElement, {
+      attributes: true,
+      attributeFilter: THEME_ATTRIBUTES
+    });
+    if (root.body) {
+      themeObserver?.observe(root.body, {
+        attributes: true,
+        attributeFilter: THEME_ATTRIBUTES
+      });
+    }
+    const disconnectObservers = () => {
+      cancelScheduledApply();
+      observer?.disconnect();
+      themeObserver?.disconnect();
+      sidebarResizeObserver?.disconnect();
+      observedSidebarSize = null;
+      colorSchemeMedia?.removeEventListener?.("change", onMetricsInvalidated);
+      view.removeEventListener("resize", onMetricsInvalidated);
+    };
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
-      cancelScheduledApply();
-      observer?.disconnect();
+      disconnectObservers();
       clearSidebarThreadTree(api, root);
       lastTouchedRows.clear();
     };
     api.track(() => {
-      cancelScheduledApply();
-      observer?.disconnect();
+      disconnectObservers();
       cancelSidebarThreadTreeMotion();
     });
     api.sidebar.observeRows((current) => {

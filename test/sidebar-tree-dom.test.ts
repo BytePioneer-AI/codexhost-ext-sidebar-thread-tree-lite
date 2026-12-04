@@ -11,10 +11,14 @@ import {
 import {
   SIDEBAR_TREE_ACTION_ATTRIBUTE,
   SIDEBAR_TREE_ACTIONS_CLASS,
+  SIDEBAR_TREE_BRANCH_CLASS,
   SIDEBAR_TREE_CHILDREN_ATTRIBUTE,
   SIDEBAR_TREE_EXPAND_ATTRIBUTE,
+  SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE,
+  SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE,
   SIDEBAR_TREE_MENU_ATTRIBUTE,
   SIDEBAR_TREE_NODE_ATTRIBUTE,
+  SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE,
   SIDEBAR_TREE_SUMMARY_ATTRIBUTE,
   SIDEBAR_TREE_TOGGLE_ATTRIBUTE,
   SIDEBAR_TREE_VIRTUAL_ATTRIBUTE,
@@ -745,5 +749,236 @@ describe("sidebar-thread-tree-lite DOM behavior", () => {
       row.getAttribute(SIDEBAR_TREE_NODE_ATTRIBUTE),
     );
     expect(shown.sort()).toEqual(["child-elsewhere", "child-unread"]);
+  });
+
+  it("syncs data-cxh-has-summary on collapsed branches only and removes it when expanded", () => {
+    const harness = createHarness();
+    const list = document.createElement("div");
+    document.body.append(list);
+
+    const child = makeListRow(list, "child-1", "Child");
+    const grandchild = makeListRow(list, "grandchild", "Grandchild");
+    const parent = makeListRow(list, "parent", "Parent");
+
+    harness.setRows([child.row, grandchild.row, parent.row]);
+    harness.setTree({
+      revision: 1,
+      truncated: false,
+      parents: { "child-1": "parent", grandchild: "child-1" },
+      nodes: {
+        parent: makeNode(CODEX, "idle", "Parent"),
+        "child-1": makeNode(PI, "idle", "Child"),
+        grandchild: makeNode(PI, "idle", "Grandchild"),
+      },
+    });
+
+    // Virtual root is collapsed: its branch carries data-cxh-has-summary.
+    const virtual = must(
+      child.item.querySelector<HTMLElement>(`[${SIDEBAR_TREE_VIRTUAL_ATTRIBUTE}="parent"]`),
+      "virtual container",
+    );
+    const rootBranch = must(
+      virtual.querySelector<HTMLElement>(`.${SIDEBAR_TREE_BRANCH_CLASS}`),
+      "root branch",
+    );
+    expect(rootBranch.hasAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE)).toBe(true);
+
+    // Expanding parent removes data-cxh-has-summary from parent branch; collapsed child branch carries it.
+    must(
+      virtual.querySelector<HTMLElement>(`[${SIDEBAR_TREE_TOGGLE_ATTRIBUTE}="parent"]`),
+      "parent toggle",
+    ).click();
+    const expandedRootBranch = must(
+      virtual.querySelector<HTMLElement>(`:scope > .${SIDEBAR_TREE_BRANCH_CLASS}`),
+      "expanded root branch",
+    );
+    expect(expandedRootBranch.hasAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE)).toBe(false);
+
+    const childBranch = must(
+      virtual.querySelector<HTMLElement>(`[${SIDEBAR_TREE_NODE_ATTRIBUTE}="child-1"]`)?.parentElement,
+      "collapsed child branch",
+    );
+    expect(childBranch.hasAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE)).toBe(true);
+
+    // Expanding child removes data-cxh-has-summary from child branch; leaf grandchild has none.
+    must(
+      virtual.querySelector<HTMLElement>(`[${SIDEBAR_TREE_TOGGLE_ATTRIBUTE}="child-1"]`),
+      "child toggle",
+    ).click();
+    const expandedChildBranch = must(
+      virtual.querySelector<HTMLElement>(`[${SIDEBAR_TREE_NODE_ATTRIBUTE}="child-1"]`)?.parentElement,
+      "expanded child branch",
+    );
+    expect(expandedChildBranch.hasAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE)).toBe(false);
+    const leafBranch = must(
+      virtual.querySelector<HTMLElement>(`[${SIDEBAR_TREE_NODE_ATTRIBUTE}="grandchild"]`)
+        ?.parentElement,
+      "leaf branch",
+    );
+    expect(leafBranch.hasAttribute(SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE)).toBe(false);
+  });
+
+  it("syncs data-cxh-has-actions on drawn rows when actions are mounted or removed", () => {
+    const { child, drawn } = expandedChild();
+    expect(drawn.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE)).toBe(false);
+
+    drawn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(drawn.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE)).toBe(true);
+
+    // When Desktop disables all action buttons on the native row, both box and marker are removed.
+    for (const btn of child.row.element.querySelectorAll("button[aria-label]:not([data-interactive-row-button])")) {
+      btn.remove();
+    }
+    drawn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    expect(drawn.querySelector(`.${SIDEBAR_TREE_ACTIONS_CLASS}`)).toBeNull();
+    expect(drawn.hasAttribute(SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE)).toBe(false);
+  });
+
+  it("syncs data-cxh-row-highlighted on native collapsed root summary for active and selected states", async () => {
+    const harness = createHarness();
+    const scroll = document.createElement("div");
+    scroll.setAttribute("data-app-action-sidebar-scroll", "");
+    const list = document.createElement("div");
+    scroll.append(list);
+    document.body.append(scroll);
+
+    const parent = makeListRow(list, "parent", "Parent");
+    const child = makeListRow(list, "child-1", "Child");
+    harness.setRows([parent.row, child.row]);
+    harness.setTree({
+      revision: 1,
+      truncated: false,
+      parents: { "child-1": "parent" },
+      nodes: {
+        parent: makeNode(CODEX, "idle", "Parent"),
+        "child-1": makeNode(PI, "idle", "Child"),
+      },
+    });
+
+    const summaryLine = must(
+      parent.item.querySelector<HTMLElement>(`[${SIDEBAR_TREE_SUMMARY_ATTRIBUTE}="parent"]`),
+      "summary line",
+    );
+    expect(summaryLine.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)).toBe(false);
+
+    // Selected attribute triggers MutationObserver -> scheduleApply() -> data-cxh-row-highlighted.
+    parent.row.element.setAttribute("data-app-action-sidebar-thread-selected", "true");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(summaryLine.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)).toBe(true);
+
+    parent.row.element.removeAttribute("data-app-action-sidebar-thread-selected");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(summaryLine.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)).toBe(false);
+
+    // Active attribute also sets data-cxh-row-highlighted.
+    parent.row.element.setAttribute("data-app-action-sidebar-thread-active", "true");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(summaryLine.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)).toBe(true);
+
+    parent.row.element.setAttribute("data-app-action-sidebar-thread-active", "false");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(summaryLine.hasAttribute(SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE)).toBe(false);
+  });
+
+  it("caches list metrics and toggle placement across steady apply() passes and invalidates on resize/theme change", async () => {
+    const harness = createHarness();
+    const scroll = document.createElement("div");
+    scroll.setAttribute("data-app-action-sidebar-scroll", "");
+    const list = document.createElement("div");
+    scroll.append(list);
+    document.body.append(scroll);
+
+    const parent = makeListRow(list, "parent", "Parent");
+    const child = makeListRow(list, "child-1", "Child");
+    const plain = makeListRow(list, "plain-1", "Plain");
+
+    let rowHeight = 30;
+    let iconLeft = 32;
+    const mockRects = (
+      item: HTMLElement,
+      rowEl: HTMLElement,
+      iconEl: HTMLElement,
+      titleEl: HTMLElement,
+    ) => {
+      vi.spyOn(item, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 260, rowHeight + 2),
+      );
+      vi.spyOn(rowEl, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 260, rowHeight),
+      );
+      vi.spyOn(iconEl, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(iconLeft, 8, 14, 14),
+      );
+      vi.spyOn(titleEl, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(iconLeft + 22, 5, 120, 20),
+      );
+    };
+
+    mockRects(
+      parent.item,
+      parent.row.element,
+      parent.icon,
+      must(parent.row.element.querySelector("[data-thread-title]"), "parent title"),
+    );
+    mockRects(
+      plain.item,
+      plain.row.element,
+      plain.icon,
+      must(plain.row.element.querySelector("[data-thread-title]"), "plain title"),
+    );
+
+    const listClientRects = vi
+      .spyOn(list, "getClientRects")
+      .mockImplementation(() => [new DOMRect(0, 0, 260, 120)] as unknown as DOMRectList);
+
+    harness.setRows([parent.row, child.row, plain.row]);
+    harness.setTree({
+      revision: 1,
+      truncated: false,
+      parents: { "child-1": "parent" },
+      nodes: {
+        parent: makeNode(CODEX, "idle", "Parent"),
+        "child-1": makeNode(PI, "idle", "Child"),
+        "plain-1": makeNode(CODEX, "idle", "Plain"),
+      },
+    });
+
+    const toggle = must(
+      parent.row.element.querySelector<HTMLElement>(`[${SIDEBAR_TREE_TOGGLE_ATTRIBUTE}="parent"]`),
+      "toggle",
+    );
+    const summaryLine = must(
+      parent.item.querySelector<HTMLElement>(`[${SIDEBAR_TREE_SUMMARY_ATTRIBUTE}="parent"]`),
+      "summary line",
+    );
+    expect(toggle.style.left).toBe("32px");
+    expect(summaryLine.style.getPropertyValue("--cxh-row-h")).toBe("30px");
+
+    // In steady state, re-running apply() skips getBoundingClientRect/getComputedStyle and checks list visibility once.
+    const rectSpy = vi.spyOn(parent.row.element, "getBoundingClientRect");
+    const styleSpy = vi.spyOn(window, "getComputedStyle");
+    listClientRects.mockClear();
+    rectSpy.mockClear();
+    styleSpy.mockClear();
+
+    harness.setRows([parent.row, child.row, plain.row]);
+    expect(rectSpy).toHaveBeenCalledTimes(0);
+    expect(styleSpy).toHaveBeenCalledTimes(0);
+    expect(listClientRects).toHaveBeenCalledTimes(1);
+
+    // Resize invalidates cache and picks up updated geometry.
+    rowHeight = 36;
+    iconLeft = 40;
+    window.dispatchEvent(new Event("resize"));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(toggle.style.left).toBe("40px");
+    expect(summaryLine.style.getPropertyValue("--cxh-row-h")).toBe("36px");
+
+    // Theme class mutation on documentElement also invalidates cache.
+    rowHeight = 32;
+    document.documentElement.classList.add("theme-compact");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(summaryLine.style.getPropertyValue("--cxh-row-h")).toBe("32px");
+    document.documentElement.classList.remove("theme-compact");
   });
 });
