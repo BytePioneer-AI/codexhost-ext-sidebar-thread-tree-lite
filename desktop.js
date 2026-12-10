@@ -370,6 +370,7 @@
   var SIDEBAR_TREE_HAS_SUMMARY_ATTRIBUTE = "data-cxh-has-summary";
   var SIDEBAR_TREE_HAS_ACTIONS_ATTRIBUTE = "data-cxh-has-actions";
   var SIDEBAR_TREE_ROW_HIGHLIGHTED_ATTRIBUTE = "data-cxh-row-highlighted";
+  var SIDEBAR_TREE_INERT_ATTRIBUTE = "data-cxh-tree-inert";
   var SIDEBAR_TREE_OWNED_SELECTOR = [
     SIDEBAR_TREE_TOGGLE_ATTRIBUTE,
     SIDEBAR_TREE_SUMMARY_ATTRIBUTE,
@@ -549,6 +550,44 @@
     const has = target.hasAttribute(markAttribute(api.id, name));
     if (present && !has) api.dom.mark(target, name);
     else if (!present && has) api.dom.unmark(target, name);
+  }
+  function createSidebarThreadTreeInert(apiId) {
+    const hiddenSelector = [
+      `[${markAttribute(apiId, "hidden")}]`,
+      `[${markAttribute(apiId, "anchor")}] > :not(.${SIDEBAR_TREE_VIRTUAL_CLASS})`
+    ].join(", ");
+    const owned = /* @__PURE__ */ new Set();
+    return {
+      sync(scopes) {
+        const hidden = /* @__PURE__ */ new Set();
+        for (const scope of scopes) {
+          for (const element of scope.querySelectorAll(hiddenSelector)) hidden.add(element);
+        }
+        for (const element of owned) {
+          if (hidden.has(element)) continue;
+          owned.delete(element);
+          element.removeAttribute("inert");
+          element.removeAttribute(SIDEBAR_TREE_INERT_ATTRIBUTE);
+        }
+        for (const element of hidden) {
+          if (!owned.has(element)) {
+            if (element.hasAttribute("inert") && !element.hasAttribute(SIDEBAR_TREE_INERT_ATTRIBUTE))
+              continue;
+            owned.add(element);
+          }
+          if (!element.hasAttribute(SIDEBAR_TREE_INERT_ATTRIBUTE))
+            element.setAttribute(SIDEBAR_TREE_INERT_ATTRIBUTE, "");
+          if (!element.hasAttribute("inert")) element.setAttribute("inert", "");
+        }
+      },
+      release() {
+        for (const element of owned) {
+          element.removeAttribute("inert");
+          element.removeAttribute(SIDEBAR_TREE_INERT_ATTRIBUTE);
+        }
+        owned.clear();
+      }
+    };
   }
   function canRenderSidebarThreadTree(row) {
     return nativeParts(row) !== null;
@@ -1392,7 +1431,18 @@
     })();
     const customIsRowListVisible = options.isRowListVisible;
     let disposed = false;
+    const inert = createSidebarThreadTreeInert(api.id);
     let observedRows = [];
+    const syncInert = () => {
+      if (disposed || api.signal.aborted) return;
+      const scopes = new Set(root.querySelectorAll(SIDEBAR_SELECTOR));
+      for (const row of observedRows) {
+        if (!row.isConnected()) continue;
+        const list = row.element.closest('[role="listitem"]')?.parentElement;
+        if (list && !list.closest(SIDEBAR_SELECTOR)) scopes.add(list);
+      }
+      inert.sync(scopes);
+    };
     let snapshot;
     const expanded = readExpanded(storage);
     let expandedForThreadId = null;
@@ -1730,6 +1780,7 @@
         setSidebarThreadTreeRowHidden(api, previous, false);
       }
       lastTouchedRows = touched;
+      syncInert();
     };
     const scheduleApply = () => {
       if (disposed || api.signal.aborted || applyScheduled) return;
@@ -1765,6 +1816,7 @@
           if (target.closest(SIDEBAR_TREE_OWNED_SELECTOR)) continue;
           if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
           if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
+          syncInert();
           scheduleApply();
           return;
         }
@@ -1773,6 +1825,7 @@
         if (!touchesSidebar) continue;
         if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
         if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
+        syncInert();
         scheduleApply();
         return;
       }
@@ -1825,12 +1878,16 @@
       if (disposed) return;
       disposed = true;
       disconnectObservers();
+      inert.release();
       clearSidebarThreadTree(api, root);
       lastTouchedRows.clear();
     };
     api.track(() => {
       disconnectObservers();
       cancelSidebarThreadTreeMotion();
+    });
+    api.track(() => {
+      inert.release();
     });
     api.sidebar.observeRows((current) => {
       observedRows = current;

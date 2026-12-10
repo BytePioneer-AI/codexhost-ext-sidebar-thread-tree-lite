@@ -12,6 +12,7 @@ import {
   canRenderSidebarThreadTree,
   clearSidebarThreadTree,
   clearSidebarThreadTreeRow,
+  createSidebarThreadTreeInert,
   invalidateSidebarThreadTreeMetrics,
   measureSidebarThreadTreeRows,
   renderSidebarThreadTreeRoot,
@@ -260,7 +261,19 @@ export function activate(
   const customIsRowListVisible = options.isRowListVisible;
 
   let disposed = false;
+  const inert = createSidebarThreadTreeInert(api.id);
   let observedRows: readonly DesktopSidebarRow[] = [];
+  /** Every sidebar, and every list of a reported row outside one: wherever rows are hidden. */
+  const syncInert = (): void => {
+    if (disposed || api.signal.aborted) return;
+    const scopes = new Set<ParentNode>(root.querySelectorAll(SIDEBAR_SELECTOR));
+    for (const row of observedRows) {
+      if (!row.isConnected()) continue;
+      const list = row.element.closest('[role="listitem"]')?.parentElement;
+      if (list && !list.closest(SIDEBAR_SELECTOR)) scopes.add(list);
+    }
+    inert.sync(scopes);
+  };
   let snapshot: ThreadTreeSnapshot | undefined;
   const expanded = readExpanded(storage);
   /** The open Thread whose ancestors were already expanded for it. */
@@ -678,6 +691,7 @@ export function activate(
       setSidebarThreadTreeRowHidden(api, previous, false);
     }
     lastTouchedRows = touched;
+    syncInert();
   };
 
   const scheduleApply = (): void => {
@@ -719,6 +733,8 @@ export function activate(
             if (target.closest(SIDEBAR_TREE_OWNED_SELECTOR)) continue;
             if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
             if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
+            // Before Desktop can measure a native row that was just hidden, not on the next pass.
+            syncInert();
             scheduleApply();
             return;
           }
@@ -731,6 +747,7 @@ export function activate(
           if (!touchesSidebar) continue;
           if (mutation.type === "childList" && isOnlyOwnedMutation(mutation, view)) continue;
           if (mutation.attributeName === AGENT_ICON_ATTRIBUTE) invalidateSidebarThreadTreeMetrics();
+          syncInert();
           scheduleApply();
           return;
         }
@@ -796,6 +813,7 @@ export function activate(
     if (disposed) return;
     disposed = true;
     disconnectObservers();
+    inert.release();
     clearSidebarThreadTree(api, root);
     lastTouchedRows.clear();
   };
@@ -803,6 +821,11 @@ export function activate(
   api.track(() => {
     disconnectObservers();
     cancelSidebarThreadTreeMotion();
+  });
+  // The host reclaims marks and mounted DOM, but not `inert` on Desktop's own elements. Tracked on
+  // its own so that it runs even if another teardown throws.
+  api.track(() => {
+    inert.release();
   });
 
   api.sidebar.observeRows((current) => {
