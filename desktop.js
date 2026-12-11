@@ -382,6 +382,7 @@
   var NATIVE_ROW_SELECTOR = "[data-app-action-sidebar-thread-row]";
   var NATIVE_ACTION_SELECTOR = "button[aria-label]:not([data-interactive-row-button])";
   var NATIVE_TITLE_SELECTOR = "[data-thread-title]";
+  var NATIVE_TITLE_EDITOR_SELECTOR = "[data-thread-title-trigger] input";
   var AGENT_ICON_SELECTOR = "[data-codexhost-sidebar-agent-icon]";
   var ACTIVE_ATTRIBUTE = "data-app-action-sidebar-thread-active";
   var SELECTED_ATTRIBUTE = "data-app-action-sidebar-thread-selected";
@@ -534,6 +535,65 @@
         shiftKey: from.shiftKey,
         altKey: from.altKey,
         metaKey: from.metaKey
+      })
+    );
+  }
+  var nativeDrags = /* @__PURE__ */ new WeakMap();
+  function forwardNativeDrag(api, proxy, native, event) {
+    const view = native.ownerDocument.defaultView;
+    const item = native.closest('[role="listitem"]');
+    if (!view || !item || native.querySelector(NATIVE_TITLE_EDITOR_SELECTOR)) return;
+    const group = native.closest('[role="group"].cursor-grab');
+    const activator = group && item.contains(group) ? group : item;
+    nativeDrags.get(api)?.();
+    const originalMeasure = Object.getOwnPropertyDescriptor(item, "getBoundingClientRect");
+    const measureProxy = () => proxy.getBoundingClientRect();
+    Object.defineProperty(item, "getBoundingClientRect", {
+      configurable: true,
+      writable: true,
+      value: measureProxy
+    });
+    const lifetime = new AbortController();
+    const stop = () => {
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
+      nativeDrags.delete(api);
+      if (item.getBoundingClientRect !== measureProxy) return;
+      if (originalMeasure) Object.defineProperty(item, "getBoundingClientRect", originalMeasure);
+      else Reflect.deleteProperty(item, "getBoundingClientRect");
+    };
+    const endPointer = (end) => {
+      if (end.pointerId === event.pointerId) view.requestAnimationFrame(stop);
+    };
+    const cancelWithEscape = (key) => {
+      if (key.code === "Escape") view.requestAnimationFrame(stop);
+    };
+    const pointerOptions = { capture: true, signal: lifetime.signal };
+    nativeDrags.set(api, stop);
+    api.signal.addEventListener("abort", stop, { once: true, signal: lifetime.signal });
+    view.addEventListener("pointerup", endPointer, pointerOptions);
+    view.addEventListener("pointercancel", endPointer, pointerOptions);
+    view.addEventListener("keydown", cancelWithEscape, pointerOptions);
+    view.addEventListener("blur", stop, { once: true, signal: lifetime.signal });
+    activator.dispatchEvent(
+      new view.PointerEvent("pointerdown", {
+        view,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        screenX: event.screenX,
+        screenY: event.screenY,
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        isPrimary: event.isPrimary,
+        button: event.button,
+        buttons: event.buttons,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey
       })
     );
   }
@@ -909,13 +969,28 @@
       return;
     }
   }
-  function wireContainer(container, signal) {
+  function wireContainer(container, api) {
+    const { signal } = api;
     isolate(container, signal);
     const rowOf = (target) => {
       const row = closestAttribute(target, SIDEBAR_TREE_NODE_ATTRIBUTE) ?? closestAttribute(target, SIDEBAR_TREE_SUMMARY_ATTRIBUTE);
       const threadId = row?.getAttribute(SIDEBAR_TREE_NODE_ATTRIBUTE) ?? row?.getAttribute(SIDEBAR_TREE_SUMMARY_ATTRIBUTE);
       return row && threadId ? { row, threadId } : null;
     };
+    const isRowControl = (target) => Boolean(
+      closestAttribute(target, SIDEBAR_TREE_TOGGLE_ATTRIBUTE) || closestAttribute(target, SIDEBAR_TREE_ACTION_ATTRIBUTE) || closestAttribute(target, SIDEBAR_TREE_MENU_ATTRIBUTE)
+    );
+    container.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.button !== 0 || !event.isPrimary || isRowControl(event.target)) return;
+        const found = rowOf(event.target);
+        if (!found || !found.row.hasAttribute(SIDEBAR_TREE_NODE_ATTRIBUTE)) return;
+        const native = currentHandlers.get(container)?.native(found.threadId);
+        if (native) forwardNativeDrag(api, found.row, native, event);
+      },
+      { signal }
+    );
     const offerActions = (event) => {
       const found = rowOf(event.target);
       const labels = currentLabels.get(container);
@@ -1139,7 +1214,7 @@
       } else {
         container.className = SIDEBAR_TREE_SUMMARY_LINE_CLASS;
       }
-      wireContainer(container, api.signal);
+      wireContainer(container, api);
     }
     if (container.getAttribute(attribute) !== view.threadId)
       container.setAttribute(attribute, view.threadId);
@@ -1193,7 +1268,7 @@
       container = ownerDocument.createElement("div");
       container.className = SIDEBAR_TREE_VIRTUAL_CLASS;
       container.setAttribute("role", "group");
-      wireContainer(container, api.signal);
+      wireContainer(container, api);
     }
     if (container.getAttribute(SIDEBAR_TREE_VIRTUAL_ATTRIBUTE) !== view.threadId)
       container.setAttribute(SIDEBAR_TREE_VIRTUAL_ATTRIBUTE, view.threadId);
