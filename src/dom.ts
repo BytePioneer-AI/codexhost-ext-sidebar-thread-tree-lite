@@ -79,6 +79,7 @@ const NATIVE_ROW_SELECTOR = "[data-app-action-sidebar-thread-row]";
 /** Desktop's own buttons on a row (pin, archive), not the row's main button. */
 const NATIVE_ACTION_SELECTOR = "button[aria-label]:not([data-interactive-row-button])";
 const NATIVE_TITLE_SELECTOR = "[data-thread-title]";
+const NATIVE_TITLE_EDITOR_SELECTOR = "[data-thread-title-trigger] input";
 const AGENT_ICON_SELECTOR = "[data-codexhost-sidebar-agent-icon]";
 const ACTIVE_ATTRIBUTE = "data-app-action-sidebar-thread-active";
 const SELECTED_ATTRIBUTE = "data-app-action-sidebar-thread-selected";
@@ -360,6 +361,75 @@ function replay(target: Element, type: "contextmenu" | "dblclick", from: MouseEv
       shiftKey: from.shiftKey,
       altKey: from.altKey,
       metaKey: from.metaKey,
+    }),
+  );
+}
+
+const nativeDrags = new WeakMap<DesktopExtensionApiV1, () => void>();
+
+/** Hand the press to Desktop's own drag sensor, without pressing its navigation button. */
+function forwardNativeDrag(
+  api: DesktopExtensionApiV1,
+  proxy: HTMLElement,
+  native: HTMLElement,
+  event: PointerEvent,
+): void {
+  const view = native.ownerDocument.defaultView;
+  const item = native.closest<HTMLElement>('[role="listitem"]');
+  if (!view || !item || native.querySelector(NATIVE_TITLE_EDITOR_SELECTOR)) return;
+  // Desktop puts listeners on the drag group in its project rows and on the listitem in Recent.
+  const group = native.closest<HTMLElement>('[role="group"].cursor-grab');
+  const activator = group && item.contains(group) ? group : item;
+  nativeDrags.get(api)?.();
+  const originalMeasure = Object.getOwnPropertyDescriptor(item, "getBoundingClientRect");
+  const measureProxy = (): DOMRect => proxy.getBoundingClientRect();
+  // Desktop measures the native listitem at pickup. Measure the visible tree row in viewport coordinates.
+  Object.defineProperty(item, "getBoundingClientRect", {
+    configurable: true,
+    writable: true,
+    value: measureProxy,
+  });
+  const lifetime = new AbortController();
+  const stop = (): void => {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    nativeDrags.delete(api);
+    if (item.getBoundingClientRect !== measureProxy) return;
+    if (originalMeasure) Object.defineProperty(item, "getBoundingClientRect", originalMeasure);
+    else Reflect.deleteProperty(item, "getBoundingClientRect");
+  };
+  const endPointer = (end: PointerEvent): void => {
+    if (end.pointerId === event.pointerId) view.requestAnimationFrame(stop);
+  };
+  const cancelWithEscape = (key: KeyboardEvent): void => {
+    if (key.code === "Escape") view.requestAnimationFrame(stop);
+  };
+  const pointerOptions = { capture: true, signal: lifetime.signal };
+  nativeDrags.set(api, stop);
+  api.signal.addEventListener("abort", stop, { once: true, signal: lifetime.signal });
+  view.addEventListener("pointerup", endPointer, pointerOptions);
+  view.addEventListener("pointercancel", endPointer, pointerOptions);
+  view.addEventListener("keydown", cancelWithEscape, pointerOptions);
+  view.addEventListener("blur", stop, { once: true, signal: lifetime.signal });
+  activator.dispatchEvent(
+    new view.PointerEvent("pointerdown", {
+      view,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      isPrimary: event.isPrimary,
+      button: event.button,
+      buttons: event.buttons,
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
     }),
   );
 }
@@ -869,7 +939,8 @@ function focusToggleOf(scope: Element | null, threadId: string): void {
 }
 
 /** Delegated handling for everything codexhost draws inside one container. */
-function wireContainer(container: HTMLElement, signal: AbortSignal): void {
+function wireContainer(container: HTMLElement, api: DesktopExtensionApiV1): void {
+  const { signal } = api;
   isolate(container, signal);
   const rowOf = (target: EventTarget | null) => {
     const row =
@@ -880,6 +951,23 @@ function wireContainer(container: HTMLElement, signal: AbortSignal): void {
       row?.getAttribute(SIDEBAR_TREE_SUMMARY_ATTRIBUTE);
     return row && threadId ? { row, threadId } : null;
   };
+  const isRowControl = (target: EventTarget | null): boolean =>
+    Boolean(
+      closestAttribute(target, SIDEBAR_TREE_TOGGLE_ATTRIBUTE) ||
+      closestAttribute(target, SIDEBAR_TREE_ACTION_ATTRIBUTE) ||
+      closestAttribute(target, SIDEBAR_TREE_MENU_ATTRIBUTE),
+    );
+  container.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.button !== 0 || !event.isPrimary || isRowControl(event.target)) return;
+      const found = rowOf(event.target);
+      if (!found || !found.row.hasAttribute(SIDEBAR_TREE_NODE_ATTRIBUTE)) return;
+      const native = currentHandlers.get(container)?.native(found.threadId);
+      if (native) forwardNativeDrag(api, found.row, native, event);
+    },
+    { signal },
+  );
   // Desktop's own row actions come from the Thread's native row whenever the pointer or focus
   // reaches a codexhost row, so they always match what Desktop offers for that Thread.
   const offerActions = (event: Event): void => {
@@ -1163,7 +1251,7 @@ export function renderSidebarThreadTreeRoot(
     } else {
       container.className = SIDEBAR_TREE_SUMMARY_LINE_CLASS;
     }
-    wireContainer(container, api.signal);
+    wireContainer(container, api);
   }
   if (container.getAttribute(attribute) !== view.threadId)
     container.setAttribute(attribute, view.threadId);
@@ -1229,7 +1317,7 @@ export function renderSidebarThreadTreeVirtual(
     container.className = SIDEBAR_TREE_VIRTUAL_CLASS;
     // Its root row is a treeitem, which needs a group or tree around it.
     container.setAttribute("role", "group");
-    wireContainer(container, api.signal);
+    wireContainer(container, api);
   }
   if (container.getAttribute(SIDEBAR_TREE_VIRTUAL_ATTRIBUTE) !== view.threadId)
     container.setAttribute(SIDEBAR_TREE_VIRTUAL_ATTRIBUTE, view.threadId);
