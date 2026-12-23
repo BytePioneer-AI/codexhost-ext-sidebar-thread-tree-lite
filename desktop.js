@@ -1261,6 +1261,138 @@
     for (const node of root.querySelectorAll(SIDEBAR_TREE_OWNED_SELECTOR)) node.remove();
   }
 
+  // src/attach.ts
+  function installThreadAttach(api, doc, rows, parents, reveal, chinese) {
+    const attach = api.threads.attach;
+    const view = doc.defaultView;
+    if (!attach || !view) return () => {
+    };
+    const controller = new view.AbortController();
+    const { signal } = controller;
+    const options = { capture: true, signal };
+    const status = doc.createElement("div");
+    status.className = "cxh-tree-drop-status";
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    api.dom.mount(status, doc.body);
+    let timer;
+    let active;
+    let marked;
+    let pending = false;
+    const identify = (element) => {
+      const row = element?.closest(
+        `[${SIDEBAR_TREE_NODE_ATTRIBUTE}], [data-app-action-sidebar-thread-row]`
+      );
+      if (!row) return;
+      const id = row.getAttribute(SIDEBAR_TREE_NODE_ATTRIBUTE) ?? rows().find((r) => r.element === row && r.isLocal && r.isConnected())?.threadId;
+      if (id) return { row, id };
+    };
+    const target = (event) => {
+      if (!active || Math.hypot(event.clientX - active.x, event.clientY - active.y) < 6) return;
+      const hit = identify(doc.elementFromPoint(event.clientX, event.clientY));
+      if (!hit) return;
+      const tree = parents();
+      if (tree[active.id] === hit.id) return;
+      const seen = /* @__PURE__ */ new Set([active.id]);
+      for (let id = hit.id; id; id = Object.hasOwn(tree, id) ? tree[id] : void 0) {
+        if (seen.has(id)) return;
+        seen.add(id);
+      }
+      return hit;
+    };
+    const mark = (row) => {
+      if (marked === row) return;
+      if (marked && !api.signal.aborted) api.dom.unmark(marked, "drop-target");
+      marked = row;
+      if (row) api.dom.mark(row, "drop-target");
+    };
+    const cancel = () => {
+      if (!active) return;
+      const { pointer } = active;
+      active = void 0;
+      if (doc.body.hasPointerCapture(pointer)) doc.body.releasePointerCapture(pointer);
+      mark();
+      status.hidden = true;
+    };
+    const move2 = async (child, parent) => {
+      pending = true;
+      try {
+        await attach(child, parent);
+        if (!signal.aborted) reveal(parent);
+      } catch {
+        if (signal.aborted) return;
+        status.textContent = chinese() ? "\u65E0\u6CD5\u79FB\u52A8\u4F1A\u8BDD\uFF0C\u8BF7\u91CD\u8BD5" : "Could not move thread. Try again.";
+        status.hidden = false;
+        timer = view.setTimeout(() => {
+          status.hidden = true;
+        }, 3e3);
+      } finally {
+        pending = false;
+      }
+    };
+    view.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (active || pending || !event.altKey || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.pointerType === "touch")
+          return;
+        const el = event.target;
+        if (!(el instanceof view.Element) || el.closest("input, textarea, [contenteditable=true]") || !el.closest(
+          `[data-thread-title], [data-interactive-row-button], [data-interactive-row-link], .${SIDEBAR_TREE_TITLE_CLASS}`
+        ))
+          return;
+        const source = identify(el);
+        if (!source) return;
+        event.preventDefault();
+        event.stopPropagation();
+        view.clearTimeout(timer);
+        doc.body.setPointerCapture(event.pointerId);
+        active = { id: source.id, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+        status.textContent = chinese() ? "\u62D6\u5230\u7236\u4F1A\u8BDD\u4E0A \xB7 Esc \u53D6\u6D88" : "Drop on a parent \xB7 Esc to cancel";
+        status.hidden = false;
+      },
+      options
+    );
+    view.addEventListener(
+      "pointermove",
+      (event) => {
+        if (event.pointerId !== active?.pointer) return;
+        if (!(event.buttons & 1)) return cancel();
+        mark(target(event)?.row);
+      },
+      options
+    );
+    view.addEventListener(
+      "pointerup",
+      (event) => {
+        if (!active || event.pointerId !== active.pointer) return;
+        const child = active.id;
+        const hit = target(event);
+        cancel();
+        if (hit) void move2(child, hit.id);
+      },
+      options
+    );
+    view.addEventListener(
+      "keydown",
+      (event) => {
+        if (active && event.key === "Escape") {
+          event.stopPropagation();
+          cancel();
+        }
+      },
+      options
+    );
+    view.addEventListener("blur", cancel, { signal });
+    doc.body.addEventListener("lostpointercapture", cancel, { signal });
+    view.addEventListener("pointercancel", cancel, options);
+    return () => {
+      controller.abort();
+      cancel();
+      view.clearTimeout(timer);
+      status.remove();
+    };
+  }
+
   // src/sidebar-tree.ts
   var SIDEBAR_SELECTOR = "[data-app-action-sidebar-scroll]";
   var AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
@@ -1821,7 +1953,21 @@
       colorSchemeMedia?.removeEventListener?.("change", onMetricsInvalidated);
       view.removeEventListener("resize", onMetricsInvalidated);
     };
+    const stopAttach = installThreadAttach(
+      api,
+      root,
+      () => observedRows,
+      () => snapshot?.parents ?? {},
+      (id) => {
+        expanded.add(id);
+        saveExpanded();
+        apply();
+      },
+      () => detectLocale(root) === "zh-CN"
+    );
+    api.track(stopAttach);
     const cleanup = () => {
+      stopAttach();
       if (disposed) return;
       disposed = true;
       disconnectObservers();

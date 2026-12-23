@@ -64,7 +64,18 @@ export interface DesktopExtensionApiV1 {
   readonly apiVersion: 1;
   readonly signal: AbortSignal;
   sidebar: { observeRows(cb: (rows: readonly DesktopSidebarRow[]) => void): () => void };
-  threads: { watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void };
+  threads: {
+    watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Explicit user action only. Moves a local Thread out of pins/sections into the tree. */
+    attach?(
+      threadId: string,
+      parentThreadId: string,
+    ): Promise<{
+      attached: boolean;
+      parentThreadId: string;
+      previousParentThreadId: string | null;
+    }>;
+  };
   navigate: { openThread(threadId: string): Promise<void> };
   harnesses: { describe(harnessId: string): { name: string; icon?: string } | undefined };
   dom: {

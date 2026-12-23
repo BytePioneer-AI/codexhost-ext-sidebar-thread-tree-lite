@@ -46,7 +46,10 @@ afterEach(() => {
   window.localStorage.removeItem(SIDEBAR_THREAD_TREE_EXPANDED_KEY);
 });
 
-function createHarness(options: SidebarThreadTreeOptions = {}) {
+function createHarness(
+  options: SidebarThreadTreeOptions = {},
+  host: { attach?: NonNullable<DesktopExtensionApiV1["threads"]["attach"]> } = {},
+) {
   const abort = new AbortController();
   const teardowns = new Set<() => void>();
   const mounted = new Set<Element>();
@@ -68,6 +71,7 @@ function createHarness(options: SidebarThreadTreeOptions = {}) {
       },
     },
     threads: {
+      ...(host.attach ? { attach: host.attach } : {}),
       watchTree(cb) {
         onTree = cb;
         return () => {
@@ -981,4 +985,57 @@ describe("sidebar-thread-tree-lite DOM behavior", () => {
     expect(summaryLine.style.getPropertyValue("--cxh-row-h")).toBe("32px");
     document.documentElement.classList.remove("theme-compact");
   });
+});
+
+it("only requests local parent changes on an explicit Option/Alt drop", async () => {
+  const moves: string[][] = [];
+  const harness = createHarness(
+    {},
+    {
+      async attach(threadId, parentThreadId) {
+        moves.push([threadId, parentThreadId]);
+        return { attached: true, parentThreadId, previousParentThreadId: null };
+      },
+    },
+  );
+  const list = document.body.appendChild(document.createElement("div"));
+  const child = makeListRow(list, "child", "Child");
+  const parent = makeListRow(list, "parent", "Parent");
+  const remote = makeListRow(list, "remote", "Remote", { isLocal: false, hostId: "remote" });
+  harness.setRows([child.row, parent.row, remote.row]);
+  const title = must(child.trigger.querySelector("[data-thread-title]"));
+  let hit = remote.row.element;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+  Object.defineProperties(document.body, {
+    setPointerCapture: { configurable: true, value: () => {} },
+    hasPointerCapture: { configurable: true, value: () => false },
+  });
+  const down = (altKey: boolean) =>
+    title.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, altKey, buttons: 1 }),
+    );
+  const up = () =>
+    document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientY: 40 }));
+  try {
+    expect(down(false)).toBe(true);
+    up();
+    expect(down(true)).toBe(false);
+    up();
+    hit = parent.row.element;
+    down(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    up();
+    expect(moves).toEqual([]);
+    down(true);
+    up();
+    await Promise.resolve();
+    expect(moves).toEqual([["child", "parent"]]);
+    expect(child.item.querySelector(`[${SIDEBAR_TREE_NODE_ATTRIBUTE}]`)).toBeNull();
+    harness.dispose();
+    expect(down(true)).toBe(true);
+  } finally {
+    Reflect.deleteProperty(document, "elementFromPoint");
+    Reflect.deleteProperty(document.body, "setPointerCapture");
+    Reflect.deleteProperty(document.body, "hasPointerCapture");
+  }
 });

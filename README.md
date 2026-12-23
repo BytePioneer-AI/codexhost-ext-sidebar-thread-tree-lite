@@ -6,7 +6,7 @@ A **lightweight** Codex Desktop-only edition of Sidebar Thread Tree for [CodexHo
 
 Ideal if you prefer a minimal, native Codex Desktop thread tree. If you need additional themes, customization options, or Web enhancements, please use the original author's full [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree).
 
-The extension never modifies Thread content, titles, ownership, or order—disable or uninstall it anytime to restore the native sidebar immediately.
+**Move a thread on Desktop.** On hosts with `api.threads.attach`, hold Option (Alt) and drag a local title onto another thread. Release over the highlighted parent to move the subtree, or press Esc to cancel. This clears the moved thread’s pin or custom section. Host remembers the parent even after you disable the extension. Ordinary drags and execution ownership are unchanged.
 
 ## Features
 

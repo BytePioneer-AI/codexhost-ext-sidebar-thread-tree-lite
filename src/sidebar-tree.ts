@@ -1,5 +1,6 @@
 // Adapted from sduhantao-maker/codexhost-sidebar-thread-tree (v0.1.5), licensed under LGPL-3.0.
 
+import { installThreadAttach } from "./attach.js";
 import type {
   DesktopExtensionApiV1,
   DesktopSidebarRow,
@@ -792,7 +793,22 @@ export function activate(
     view.removeEventListener("resize", onMetricsInvalidated);
   };
 
+  const stopAttach = installThreadAttach(
+    api,
+    root,
+    () => observedRows,
+    () => snapshot?.parents ?? {},
+    (id) => {
+      expanded.add(id);
+      saveExpanded();
+      apply();
+    },
+    () => detectLocale(root) === "zh-CN",
+  );
+  api.track(stopAttach);
+
   const cleanup = (): void => {
+    stopAttach();
     if (disposed) return;
     disposed = true;
     disconnectObservers();

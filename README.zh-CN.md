@@ -6,7 +6,7 @@
 
 适合只需要 Codex Desktop 原生极简折叠树的用户；如果你需要更多主题样式、自定义选项或 Web 端增强功能，推荐直接使用原作者的完整版 [`sidebar-thread-tree`](https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree)。
 
-本插件不会修改任何会话内容、标题、归属或排序，关闭或卸载后侧栏立即恢复原样。
+**桌面端移动会话。** 在支持 `api.threads.attach` 的宿主上，按住 Option（Alt）拖动本机会话标题，移到高亮的父会话上松手，整棵子树会一起移动。按 Esc 取消。移动会解除该会话的置顶或自定义分区。停用插件后，宿主仍会保留父子关系。普通拖拽和任务执行归属保持不变。
 
 ## 核心能力
 
